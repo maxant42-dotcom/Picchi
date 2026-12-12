@@ -16,7 +16,14 @@ video{object-fit:cover}
 #hud b{font-size:20px;color:var(--acc)}
 #msg{position:fixed;left:12px;right:12px;bottom:90px;background:#0a2540e6;padding:10px 14px;border-radius:12px;text-align:center}
 #fbtn{position:fixed;right:16px;bottom:calc(env(safe-area-inset-bottom) + 16px);min-height:52px;padding:0 22px;border:0;border-radius:26px;background:var(--acc);color:#1a0e05;font:700 17px system-ui}
-#panel{position:fixed;left:0;right:0;bottom:0;background:#0a2540f2;padding:18px 18px calc(env(safe-area-inset-bottom) + 18px);border-radius:18px 18px 0 0;display:grid;gap:12px}
+#panel{position:fixed;left:0;right:0;bottom:0;background:#0a2540f2;padding:18px 18px calc(env(safe-area-inset-bottom) + 18px);border-radius:18px 18px 0 0;display:grid;gap:12px;max-height:85vh;overflow-y:auto;touch-action:pan-y}
+#panel h2{margin:0;font-size:17px}
+#panel .pos{background:#ffffff10;border-radius:12px;padding:12px;display:grid;gap:10px}
+#panel .now{font-size:14px;color:var(--sky)}
+#panel input[type=search],#panel input[type=number]{height:46px;font:16px system-ui;padding:0 12px;border-radius:10px;border:1px solid #8fd3ff55;background:#0f3256;color:var(--ink);flex:1;min-width:0}
+#res{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+#res li button{width:100%;text-align:left;padding:10px 12px;min-height:46px;font:15px system-ui;display:block}
+#res li small{display:block;color:var(--mut);font-size:12px}
 #panel label{display:grid;gap:2px;font-weight:600}
 #panel label b{color:var(--acc)}
 #panel input{width:100%;height:40px;accent-color:var(--acc)}
@@ -37,6 +44,14 @@ video{object-fit:cover}
 <div id="msg" hidden></div>
 <button id="fbtn">Filtri</button>
 <div id="panel" hidden>
+  <div class="pos">
+    <h2>Posizione</h2>
+    <div class="now" id="now">GPS</div>
+    <form class="row" id="sf"><input type="search" id="q" placeholder="Città, paese, cima, rifugio…" enterkeyhint="search"><button type="submit" style="flex:none;padding:0 16px">Cerca</button></form>
+    <ul id="res"></ul>
+    <div class="row"><input type="number" id="alt" inputmode="numeric" placeholder="Quota (m)"><button id="altok" style="flex:none;padding:0 16px">Imposta quota</button></div>
+    <button id="usegps">Usa il GPS</button>
+  </div>
   <label>Altezza minima: <b id="hv"></b><input id="h" type="range" min="0" max="4000" step="50"></label>
   <label>Distanza massima: <b id="dv"></b><input id="d" type="range" min="5" max="150" step="5"></label>
   <label>Campo visivo fotocamera: <b id="fv"></b><input id="f" type="range" min="30" max="85" step="1"></label>
@@ -106,13 +121,49 @@ async function getAlt(){
   }catch(e){}
 }
 
-function gps(p){
-  const c=p.coords;
-  pos={lat:c.latitude,lon:c.longitude,acc:c.accuracy};
-  if(c.altitude!=null&&c.altitudeAccuracy!=null&&c.altitudeAccuracy<50)alt=c.altitude;
-  else if(alt==null)getAlt();
+let manual=null,gpsAlt=null,altFixed=false;
+function apply(){
   if(!fetchedAt||dist(fetchedAt.lat,fetchedAt.lon,pos.lat,pos.lon)>2000)getPeaks();
   else compute();
+  showNow();
+}
+function showNow(){
+  const a=alt!=null?` · ${Math.round(alt)} m`:'';
+  $('now').textContent=manual?`Fissata: ${manual.name}${a}`:pos?`GPS ±${Math.round(pos.acc)} m${a}`:'In attesa del GPS…';
+  if(document.activeElement!==$('alt')&&alt!=null)$('alt').value=Math.round(alt);
+}
+function gps(p){
+  const c=p.coords;
+  if(c.altitude!=null&&c.altitudeAccuracy!=null&&c.altitudeAccuracy<50)gpsAlt=c.altitude;
+  if(manual)return;
+  const first=!pos;
+  pos={lat:c.latitude,lon:c.longitude,acc:c.accuracy};
+  if(!altFixed){if(gpsAlt!=null)alt=gpsAlt;else if(alt==null||first)getAlt()}
+  apply();
+}
+async function search(q){
+  $('res').innerHTML='<li><small>Cerco…</small></li>';
+  try{
+    const r=await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&extratags=1&accept-language=it&q='+encodeURIComponent(q));
+    const j=await r.json();
+    const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+    window._res=j;
+    $('res').innerHTML=j.length?j.map((e,i)=>{
+      const ele=e.extratags&&e.extratags.ele?` · ${esc(e.extratags.ele)} m`:'';
+      return `<li><button data-i="${i}">${esc(e.name||e.display_name.split(',')[0])}${ele}<small>${esc(e.display_name)}</small></button></li>`}).join('')
+      :'<li><small>Nessun risultato. Prova ad aggiungere la provincia.</small></li>';
+  }catch(e){$('res').innerHTML='<li><small>Ricerca non riuscita: controlla la connessione.</small></li>'}
+}
+function pickRes(e){
+  const b=e.target.closest('button[data-i]');if(!b)return;
+  const r=window._res[+b.dataset.i];
+  manual={name:r.name||r.display_name.split(',')[0]};
+  pos={lat:+r.lat,lon:+r.lon,acc:0};
+  const ele=r.extratags&&parseFloat(String(r.extratags.ele||'').replace(',','.'));
+  altFixed=false;alt=null;
+  if(ele>0){alt=ele;altFixed=true}else getAlt().then(showNow);
+  $('res').innerHTML='';$('q').value='';
+  apply();
 }
 
 function ori(e){
@@ -167,7 +218,7 @@ function loop(){
     }
     $('hl').innerHTML=`<b>${Math.round(hd)}° ${DIR[Math.round(hd/45)%8]}</b>`;
   }
-  if(pos)$('hr').textContent=`GPS ±${Math.round(pos.acc)} m · ${alt!=null?Math.round(alt)+' m · ':''}${shown}/${peaks.length} cime`;
+  if(pos)$('hr').textContent=`${manual?manual.name:'GPS ±'+Math.round(pos.acc)+' m'} ·${alt!=null?Math.round(alt)+' m · ':''}${shown}/${peaks.length} cime`;
   requestAnimationFrame(loop);
 }
 
@@ -197,6 +248,11 @@ $('fbtn').addEventListener('click',()=>{$('panel').hidden=false;$('fbtn').hidden
 $('close').addEventListener('click',()=>{$('panel').hidden=true;$('fbtn').hidden=false});
 $('reset').addEventListener('click',()=>{S.off=0;S.poff=0;save()});
 $('go').addEventListener('click',start);
+$('sf').addEventListener('submit',e=>{e.preventDefault();const q=$('q').value.trim();if(q){$('q').blur();search(q)}});
+$('res').addEventListener('click',pickRes);
+$('altok').addEventListener('click',()=>{const v=parseFloat($('alt').value);if(v>=0){alt=v;altFixed=true;compute();showNow();$('alt').blur()}});
+$('usegps').addEventListener('click',()=>{manual=null;altFixed=false;alt=gpsAlt;pos=null;fetchedAt=null;showNow();msg('Torno al GPS…');setTimeout(()=>msg(''),2500)});
+$('fbtn').addEventListener('click',showNow);
 
 let drag=null;
 cv.addEventListener('pointerdown',e=>{drag={x:e.clientX,y:e.clientY,o:S.off,p:S.poff}});
