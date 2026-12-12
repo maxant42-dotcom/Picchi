@@ -136,7 +136,7 @@ function gps(p){
   const c=p.coords;
   if(c.altitude!=null&&c.altitudeAccuracy!=null&&c.altitudeAccuracy<50)gpsAlt=c.altitude;
   if(manual)return;
-  const first=!pos;
+  const first=!pos;if(first)msg('');
   pos={lat:c.latitude,lon:c.longitude,acc:c.accuracy};
   if(!altFixed){if(gpsAlt!=null)alt=gpsAlt;else if(alt==null||first)getAlt()}
   apply();
@@ -230,7 +230,12 @@ async function start(){
   }catch(e){msg('Fotocamera non disponibile. Le etichette funzionano lo stesso.')}
   if('ondeviceorientationabsolute' in window)addEventListener('deviceorientationabsolute',ori);
   else addEventListener('deviceorientation',ori);
-  if(navigator.geolocation)navigator.geolocation.watchPosition(gps,e=>msg('GPS non disponibile: attiva la posizione.'),{enableHighAccuracy:true,maximumAge:5000,timeout:30000});
+  if(navigator.geolocation){
+    const err=e=>{if(!pos)msg(e.code===1?'Permesso posizione negato: abilitalo nelle impostazioni del sito, oppure imposta la posizione da Filtri.':'Posizione non trovata: attiva la Posizione del telefono, oppure impostala da Filtri.')};
+    navigator.geolocation.getCurrentPosition(p=>{if(!pos)gps(p)},err,{enableHighAccuracy:false,maximumAge:600000,timeout:10000});
+    navigator.geolocation.watchPosition(gps,err,{enableHighAccuracy:true,maximumAge:5000,timeout:30000});
+    setTimeout(()=>{if(!pos)msg('GPS non ancora trovato. Puoi impostare la posizione a mano da Filtri → Posizione.')},15000);
+  }else msg('Questo browser non dà la posizione: impostala da Filtri → Posizione.');
   try{await navigator.wakeLock?.request('screen')}catch(e){}
   requestAnimationFrame(loop);
 }
