@@ -34,8 +34,19 @@ video{object-fit:cover}
 #start h1{margin:0;font-weight:300;font-size:44px;line-height:1.05}
 #start p{margin:0;color:var(--mut);max-width:34ch}
 #start button{min-height:56px;border:0;border-radius:28px;background:var(--acc);color:#1a0e05;font:700 19px system-ui}
+#mapw{position:fixed;inset:0;z-index:30;background:var(--bg);display:flex;flex-direction:column}
+#map{flex:1}
+.mbar{padding:12px 14px calc(env(safe-area-inset-bottom) + 12px);display:grid;gap:10px;background:var(--bg)}
+.mbar .row,#cal .row{display:flex;gap:10px}
+.mbar button,#cal button{flex:1;min-height:48px;border-radius:12px;border:1px solid #8fd3ff55;background:transparent;color:var(--ink);font:600 16px system-ui}
+.mbar button.ok,#cal button.ok{background:var(--acc);color:#1a0e05;border:0}
+.mbar button:disabled{opacity:.4}
+#cal{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:10;background:#0a2540ee;padding:12px 14px;border-radius:14px;display:grid;gap:10px}
+#cal p{margin:0;font-size:15px}
 [hidden]{display:none!important}
 </style>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 </head>
 <body>
 <video id="v" playsinline muted autoplay></video>
@@ -49,14 +60,29 @@ video{object-fit:cover}
     <div class="now" id="now">GPS</div>
     <form class="row" id="sf"><input type="search" id="q" placeholder="Città, paese, cima, rifugio…" enterkeyhint="search"><button type="submit" style="flex:none;padding:0 16px">Cerca</button></form>
     <ul id="res"></ul>
+    <button id="mapobs">Scegli sulla mappa</button>
     <div class="row"><input type="number" id="alt" inputmode="numeric" placeholder="Quota (m)"><button id="altok" style="flex:none;padding:0 16px">Imposta quota</button></div>
     <button id="usegps">Usa il GPS</button>
   </div>
-  <label>Altezza minima: <b id="hv"></b><input id="h" type="range" min="0" max="4000" step="50"></label>
-  <label>Distanza massima: <b id="dv"></b><input id="d" type="range" min="5" max="150" step="5"></label>
+  <label>Altezza: <b id="hv"></b><input id="h" type="range" min="0" max="4800" step="50" aria-label="Altezza minima"><input id="hx" type="range" min="0" max="4800" step="50" aria-label="Altezza massima"></label>
+  <label>Distanza: <b id="dv"></b><input id="dn" type="range" min="0" max="150" step="1" aria-label="Distanza minima"><input id="d" type="range" min="1" max="150" step="1" aria-label="Distanza massima"></label>
+  <label>Stabilità etichette: <b id="sv"></b><input id="st" type="range" min="1" max="5" step="1"></label>
   <label>Campo visivo fotocamera: <b id="fv"></b><input id="f" type="range" min="30" max="85" step="1"></label>
-  <p>Se le etichette sono spostate rispetto alle montagne, trascina col dito sullo schermo per allinearle.</p>
-  <div class="row"><button id="reset">Azzera allineamento</button><button id="close">Chiudi</button></div>
+  <div class="pos">
+    <h2>Allineamento</h2>
+    <p>Per etichette precise: scegli sulla mappa un punto che vedi bene (una cima, un campanile, un traliccio) e portalo sul punto reale.</p>
+    <button id="mapref">Allinea su un punto noto</button>
+    <button id="reset">Azzera allineamento</button>
+  </div>
+  <button id="close">Chiudi</button>
+</div>
+<div id="cal" hidden>
+  <p>Trascina col dito finché il <b>cerchio arancione</b> non è esattamente sul punto che hai scelto, poi premi Fatto.</p>
+  <div class="row"><button id="calno">Annulla</button><button id="calok" class="ok">Fatto</button></div>
+</div>
+<div id="mapw" hidden>
+  <div id="map"></div>
+  <div class="mbar"><span id="mt"></span><div class="row"><button id="mno">Annulla</button><button id="mok" class="ok" disabled>Conferma</button></div></div>
 </div>
 <div id="start">
   <h1>Picchi AR</h1>
@@ -68,9 +94,10 @@ video{object-fit:cover}
 const $=id=>document.getElementById(id),ER=6371000,rad=x=>x*Math.PI/180,deg=x=>x*180/Math.PI;
 const wrap=a=>((a+540)%360)-180;
 const DIR=["N","NE","E","SE","S","SO","O","NO"];
-let S={h:1000,d:60,fov:55,off:0,poff:0};
+let S={h:300,hx:4800,dn:0,d:60,st:3,fov:55,off:0,poff:0};
 try{Object.assign(S,JSON.parse(localStorage.getItem('picchiAR')||'{}'))}catch(e){}
 const save=()=>{try{localStorage.setItem('picchiAR',JSON.stringify(S))}catch(e){}};
+let ref=null,calib=false,calBack=null;
 let pos=null,alt=null,peaks=[],fetchedR=0,fetchedAt=null,loading=false,head=null,pitch=0;
 const cv=$('c'),ctx=cv.getContext('2d');
 const msg=t=>{$('msg').textContent=t||'';$('msg').hidden=!t};
@@ -87,7 +114,7 @@ function bearing(la1,lo1,la2,lo2){
 function compute(){
   if(!pos)return;
   const oh=(alt??0)+1.7;
-  for(const p of peaks){
+  for(const p of ref?peaks.concat([ref]):peaks){
     p.dd=dist(pos.lat,pos.lon,p.la,p.lo);
     p.b=bearing(pos.lat,pos.lon,p.la,p.lo);
     p.el=deg(Math.atan((p.h-oh-0.87*p.dd*p.dd/(2*ER))/Math.max(p.dd,1)));
@@ -98,13 +125,22 @@ async function getPeaks(){
   if(loading||!pos)return;
   loading=true;msg('Scarico le cime intorno a te…');
   const r=S.d*1000;
-  const q=`[out:json][timeout:90];node["natural"="peak"]["name"]["ele"](around:${r},${pos.lat.toFixed(5)},${pos.lon.toFixed(5)});out body;`;
+  const q=`[out:json][timeout:90];node["natural"~"^(peak|hill)$"]["name"](around:${r},${pos.lat.toFixed(5)},${pos.lon.toFixed(5)});out body;`;
   for(const u of['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']){
     try{
       const res=await fetch(u,{method:'POST',body:'data='+encodeURIComponent(q)});
       if(!res.ok)throw new Error(res.status);
       const j=await res.json();
-      peaks=j.elements.map(e=>({n:e.tags['name:it']||e.tags.name,h:parseFloat(String(e.tags.ele).replace(',','.')),la:e.lat,lo:e.lon})).filter(p=>p.h>0);
+      peaks=j.elements.map(e=>({n:e.tags['name:it']||e.tags.name,h:parseFloat(String(e.tags.ele||'').replace(',','.')),la:e.lat,lo:e.lon}));
+      const miss=peaks.filter(p=>!(p.h>0)).sort((a,b)=>dist(pos.lat,pos.lon,a.la,a.lo)-dist(pos.lat,pos.lon,b.la,b.lo)).slice(0,500);
+      for(let i=0;i<miss.length;i+=100){
+        const ch=miss.slice(i,i+100);
+        try{
+          const er=await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${ch.map(p=>p.la.toFixed(5)).join(',')}&longitude=${ch.map(p=>p.lo.toFixed(5)).join(',')}`);
+          const ej=await er.json();ch.forEach((p,k)=>{if(ej.elevation&&ej.elevation[k]>0)p.h=Math.round(ej.elevation[k])});
+        }catch(e){}
+      }
+      peaks=peaks.filter(p=>p.h>0);
       fetchedR=r;fetchedAt={lat:pos.lat,lon:pos.lon};loading=false;compute();
       msg(peaks.length?'':'Nessuna cima trovata in questo raggio.');
       return;
@@ -173,8 +209,13 @@ function ori(e){
   const rA=-cA*sG-sA*sB*cG,rB=-sA*sG+cA*sB*cG;
   const h=(deg(Math.atan2(rA,rB))+360)%360;
   const pt=deg(Math.asin(Math.max(-1,Math.min(1,-cB*cG))));
-  if(head==null){head=h;pitch=pt}
-  else{head=(head+wrap(h-head)*0.12+360)%360;pitch+=(pt-pitch)*0.12}
+  if(head==null){head=h;pitch=pt;return}
+  // filtro adattivo: i piccoli tremolii vengono quasi ignorati, i movimenti veri seguiti subito
+  const k=[0,0.25,0.15,0.08,0.045,0.025][S.st],dz=[0,0,0.15,0.3,0.5,0.8][S.st];
+  const dh=wrap(h-head),dp=pt-pitch;
+  const ah=Math.abs(dh)<dz?0:Math.min(0.6,k*(1+Math.abs(dh)/3));
+  const ap=Math.abs(dp)<dz?0:Math.min(0.6,k*(1+Math.abs(dp)/3));
+  head=(head+dh*ah+360)%360;pitch+=dp*ap;
 }
 
 function rr(x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
@@ -189,13 +230,27 @@ function loop(){
   if(head!=null&&pos){
     const hd=(head+S.off+360)%360,pt=pitch+S.poff;
     const vis=[];
-    for(const p of peaks){
-      if(p.h<S.h||p.dd>S.d*1000||p.dd<150)continue;
+    if(calib&&ref){
+      const dx=wrap(ref.b-hd),x=W/2+Math.tan(rad(Math.max(-80,Math.min(80,dx))))*f,y=H/2-Math.tan(rad(ref.el-pt))*f;
+      ctx.textBaseline='middle';ctx.textAlign='center';ctx.font='700 18px system-ui';
+      if(Math.abs(dx)>halfW){
+        ctx.fillStyle='#0a2540d9';rr(W/2-110,H/2-24,220,48,12);ctx.fill();
+        ctx.fillStyle='#ff8a4c';ctx.fillText(dx<0?'◀ gira a sinistra':'gira a destra ▶',W/2,H/2);
+      }else{
+        ctx.strokeStyle='#ff8a4c';ctx.lineWidth=3;ctx.beginPath();ctx.arc(x,y,18,0,7);ctx.stroke();
+        ctx.beginPath();ctx.moveTo(x-30,y);ctx.lineTo(x-10,y);ctx.moveTo(x+10,y);ctx.lineTo(x+30,y);ctx.moveTo(x,y-30);ctx.lineTo(x,y-10);ctx.moveTo(x,y+10);ctx.lineTo(x,y+30);ctx.stroke();
+        ctx.fillStyle='#0a2540d9';rr(x-90,y-78,180,34,10);ctx.fill();
+        ctx.fillStyle='#f3f8fc';ctx.font='600 15px system-ui';ctx.fillText(`Riferimento · ${(ref.dd/1000).toFixed(1)} km`,x,y-61);
+      }
+      ctx.textAlign='start';
+    }
+    for(const p of calib?[]:peaks){
+      if(p.h<S.h||p.h>S.hx||p.dd>S.d*1000||p.dd<Math.max(150,S.dn*1000))continue;
       const dx=wrap(p.b-hd);
       if(Math.abs(dx)>halfW+3)continue;
       vis.push({p,x:W/2+Math.tan(rad(dx))*f,y:H/2-Math.tan(rad(p.el-pt))*f});
     }
-    vis.sort((a,b)=>b.p.h-a.p.h);
+    vis.sort((a,b)=>b.p.el-a.p.el);
     const top=vis.slice(0,40).sort((a,b)=>a.x-b.x);
     const lanes=[],top0=70,lh=46;
     ctx.textBaseline='top';
@@ -205,8 +260,11 @@ function loop(){
       ctx.font='600 15px system-ui';const w1=ctx.measureText(t1).width;
       ctx.font='13px system-ui';const w2=ctx.measureText(t2).width;
       const w=Math.max(w1,w2)+16,x0=v.x-w/2;
-      let L=lanes.findIndex(e=>e<x0-4);if(L<0){L=lanes.length;lanes.push(0)}
-      lanes[L]=x0+w;
+      const key=v.p.n+v.p.la,pl=laneMem.get(key);
+      let L=pl!=null&&(lanes[pl]??-1e9)<x0-4?pl:lanes.findIndex(e=>e<x0-4);
+      if(L<0)L=lanes.length;
+      while(lanes.length<=L)lanes.push(-1e9);
+      lanes[L]=x0+w;laneMem.set(key,L);
       const y0=top0+L*lh;
       const yb=Math.max(v.y,y0+42);
       ctx.strokeStyle='#ffffffcc';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(v.x,y0+40);ctx.lineTo(v.x,yb);ctx.stroke();
@@ -218,7 +276,7 @@ function loop(){
     }
     $('hl').innerHTML=`<b>${Math.round(hd)}° ${DIR[Math.round(hd/45)%8]}</b>`;
   }
-  if(pos)$('hr').textContent=`${manual?manual.name:'GPS ±'+Math.round(pos.acc)+' m'} ·${alt!=null?Math.round(alt)+' m · ':''}${shown}/${peaks.length} cime`;
+  if(pos)$('hr').textContent=`${manual?manual.name:'GPS ±'+Math.round(pos.acc)+' m'} · ${alt!=null?Math.round(alt)+' m · ':''}${shown}/${peaks.length} cime`;
   requestAnimationFrame(loop);
 }
 
@@ -240,19 +298,65 @@ async function start(){
   requestAnimationFrame(loop);
 }
 
+const laneMem=new Map();
 function ui(){
-  $('h').value=S.h;$('d').value=S.d;$('f').value=S.fov;
-  $('hv').textContent=S.h+' m';$('dv').textContent=S.d+' km';$('fv').textContent=S.fov+'°';
+  $('h').value=S.h;$('hx').value=S.hx;$('dn').value=S.dn;$('d').value=S.d;$('f').value=S.fov;$('st').value=S.st;
+  $('hv').textContent=`da ${S.h} a ${S.hx} m`;$('dv').textContent=`da ${S.dn} a ${S.d} km`;$('fv').textContent=S.fov+'°';
+  $('sv').textContent=['','bassa (più reattiva)','medio-bassa','media','alta','massima (più lenta)'][S.st];
 }
 ui();
-$('h').addEventListener('input',()=>{S.h=+$('h').value;ui();save()});
+$('h').addEventListener('input',()=>{S.h=+$('h').value;if(S.h>S.hx)S.hx=S.h;ui();save()});
+$('hx').addEventListener('input',()=>{S.hx=+$('hx').value;if(S.hx<S.h)S.h=S.hx;ui();save()});
+$('dn').addEventListener('input',()=>{S.dn=+$('dn').value;if(S.dn>=S.d){S.d=S.dn+1}ui();save()});
+$('st').addEventListener('input',()=>{S.st=+$('st').value;ui();save()});
 $('f').addEventListener('input',()=>{S.fov=+$('f').value;ui();save()});
-$('d').addEventListener('input',()=>{S.d=+$('d').value;ui()});
+$('d').addEventListener('input',()=>{S.d=+$('d').value;if(S.d<=S.dn)S.dn=S.d-1;ui()});
 $('d').addEventListener('change',()=>{save();if(S.d*1000>fetchedR)getPeaks()});
 $('fbtn').addEventListener('click',()=>{$('panel').hidden=false;$('fbtn').hidden=true});
 $('close').addEventListener('click',()=>{$('panel').hidden=true;$('fbtn').hidden=false});
 $('reset').addEventListener('click',()=>{S.off=0;S.poff=0;save()});
 $('go').addEventListener('click',start);
+
+let map=null,mk=null,me=null,pick=null,mode=null;
+function openMap(m){
+  if(!window.L){msg('Mappa non disponibile: controlla la connessione.');return}
+  mode=m;pick=null;$('mok').disabled=true;
+  $('mt').textContent=m==='obs'?'Tocca sulla mappa il punto in cui ti trovi.':'Tocca sulla mappa un punto che vedi bene da dove sei: una cima, un campanile, un traliccio.';
+  $('panel').hidden=true;$('fbtn').hidden=true;$('mapw').hidden=false;
+  if(!map){
+    map=L.map('map').setView(pos?[pos.lat,pos.lon]:[43.5,11.6],pos?13:8);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+    map.on('click',e=>{pick=e.latlng;if(mk)mk.setLatLng(pick);else mk=L.circleMarker(pick,{radius:10,color:'#ff8a4c',weight:3,fillOpacity:.5}).addTo(map);$('mok').disabled=false});
+  }else if(pos)map.setView([pos.lat,pos.lon],Math.max(map.getZoom(),12));
+  if(mk){map.removeLayer(mk);mk=null}
+  if(me){map.removeLayer(me);me=null}
+  if(pos&&m==='ref')me=L.circleMarker([pos.lat,pos.lon],{radius:7,color:'#fff',weight:2,fillColor:'#2a7fff',fillOpacity:1}).addTo(map).bindTooltip('Tu',{permanent:true,direction:'right'});
+  setTimeout(()=>map.invalidateSize(),60);
+}
+function closeMap(){$('mapw').hidden=true;$('fbtn').hidden=false}
+$('mapobs').addEventListener('click',()=>openMap('obs'));
+$('mapref').addEventListener('click',()=>{if(!pos){msg('Prima serve la tua posizione (GPS o scelta a mano).');return}openMap('ref')});
+$('mno').addEventListener('click',closeMap);
+$('mok').addEventListener('click',async()=>{
+  closeMap();const la=pick.lat,lo=pick.lng;
+  if(mode==='obs'){
+    manual={name:'Punto sulla mappa'};pos={lat:la,lon:lo,acc:0};alt=null;altFixed=false;
+    msg('Leggo la quota…');await getAlt();msg('');apply();
+  }else{
+    msg('Leggo la quota del punto…');
+    let h=null;
+    try{const r=await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${la}&longitude=${lo}`);h=(await r.json()).elevation[0]}catch(e){}
+    if(h==null){msg('Non riesco a leggere la quota del punto. Riprova.');return}
+    msg('');ref={n:'Riferimento',h,la,lo};compute();
+    calBack={off:S.off,poff:S.poff};calib=true;$('cal').hidden=false;$('fbtn').hidden=true;
+  }
+});
+function endCal(ok){
+  if(!ok&&calBack){S.off=calBack.off;S.poff=calBack.poff}
+  save();calib=false;ref=null;$('cal').hidden=true;$('fbtn').hidden=false;
+}
+$('calok').addEventListener('click',()=>endCal(true));
+$('calno').addEventListener('click',()=>endCal(false));
 $('sf').addEventListener('submit',e=>{e.preventDefault();const q=$('q').value.trim();if(q){$('q').blur();search(q)}});
 $('res').addEventListener('click',pickRes);
 $('altok').addEventListener('click',()=>{const v=parseFloat($('alt').value);if(v>=0){alt=v;altFixed=true;compute();showNow();$('alt').blur()}});
